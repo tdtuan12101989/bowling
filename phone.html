@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Bowling - Điện thoại</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{margin:0;height:100%;background:#140b24;color:#fff;font-family:system-ui,Roboto,sans-serif;overflow:hidden;touch-action:none}
+section{position:fixed;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column}
+[hidden]{display:none!important}
+#pick{align-items:center;justify-content:center;gap:14px;padding:16px;text-align:center}
+#pick h1{margin:0;font-size:30px}
+#pick input{font-size:20px;padding:10px 14px;border-radius:12px;border:0;width:min(320px,90vw);text-align:center;user-select:text;-webkit-user-select:text}
+#code{font-size:28px;font-weight:900;letter-spacing:.2em;text-transform:uppercase}
+.cars{display:flex;gap:14px;flex-wrap:wrap;justify-content:center}
+.car{border:0;border-radius:18px;color:#fff;font-size:22px;font-weight:800;padding:22px 26px;min-width:150px}
+.car small{display:block;font-weight:500;font-size:14px;opacity:.9;margin-top:4px}
+.c1{background:#e53935}.c2{background:#1e88e5}
+#quick{font-size:28px;padding:28px 30px;width:min(420px,90vw)}
+.linkbtn{background:none;border:0;color:#b9a8dc;font-size:15px;text-decoration:underline;min-height:44px}
+.status{font-size:16px;font-weight:700;color:#ffd600;min-height:1.2em;margin:0}
+.note{font-size:14px;opacity:.75;max-width:420px}
+#top{display:flex;align-items:center;gap:10px;padding:10px 12px}
+#me{width:22px;height:22px;border-radius:50%;flex:none}
+#meName{font-weight:800;font-size:17px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn{border:0;border-radius:12px;padding:10px 14px;font-size:15px;font-weight:700;background:rgba(255,255,255,.14);color:#fff;min-height:44px}
+.btn.go{background:#ffd600;color:#222}
+#msg{text-align:center;font-size:19px;font-weight:800;padding:4px 12px 8px;min-height:34px}
+#lane{flex:1;width:100%;display:block;touch-action:none}
+</style>
+</head>
+<body>
+<section id="pick">
+  <h1>🎳 Bowling</h1>
+  <input id="code" maxlength="4" placeholder="Mã phòng trên TV" autocapitalize="characters" autocomplete="off">
+  <input id="name" maxlength="14" placeholder="Tên của bạn (VD: Bố)">
+  <div class="cars">
+    <button class="car c1" data-p="1">Người chơi ĐỎ</button>
+    <button class="car c2" data-p="2">Người chơi XANH</button>
+  </div>
+  <button id="quick" class="car" hidden>VÀO CHƠI<small>Chạm để bắt đầu</small></button>
+  <button id="other" class="linkbtn" hidden>Chọn người chơi khác / nhập mã khác</button>
+  <p id="status" class="status"></p>
+  <p class="note">Đến lượt bạn, dùng ngón tay vẽ một đường từ dưới lên trên làn. Bóng sẽ lăn theo đúng đường bạn vẽ. Vẽ nhanh thì bóng lăn nhanh.</p>
+</section>
+
+<section id="pad" hidden>
+  <div id="top">
+    <div id="me"></div><div id="meName"></div>
+    <button class="btn" id="change">Đổi</button>
+    <button class="btn go" id="play">▶ Chơi</button>
+  </div>
+  <div id="msg">Đang chờ...</div>
+  <canvas id="lane"></canvas>
+</section>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const COLS = {1: '#e53935', 2: '#1e88e5'};
+let slot = 0, want = 1, name = '', code = '', peer = null, conn = null, wake = null;
+let mine = false, standing = new Array(10).fill(true), path = [], drawing = false, t0 = 0, sent = false;
+try { $('name').value = localStorage.getItem('bwName') || ''; } catch (e) {}
+const status = t => { $('status').textContent = t; };
+
+const hm = (location.hash || '').replace('#', '').toUpperCase().match(/^([A-Z0-9]{4})(?:-([12]))?/);
+if (hm){
+  $('code').value = hm[1];
+  if (hm[2]){
+    want = Number(hm[2]);
+    const b = $('quick'); b.hidden = false; b.className = 'car c' + want;
+    b.firstChild.textContent = 'VÀO CHƠI ' + (want === 1 ? 'ĐỎ' : 'XANH') + ' ▶';
+    document.querySelector('.cars').hidden = true; $('code').hidden = true; $('other').hidden = false;
+  }
+}
+$('other').onclick = () => { $('quick').hidden = true; $('other').hidden = true; $('code').hidden = false; document.querySelector('.cars').hidden = false; };
+$('quick').onclick = () => join(want);
+document.querySelectorAll('.cars .car').forEach(b => b.addEventListener('click', () => join(Number(b.dataset.p))));
+
+async function goFull(){
+  try { await document.documentElement.requestFullscreen(); } catch (e) {}
+  try { await screen.orientation.lock('portrait'); } catch (e) {}
+  getWake();
+}
+async function getWake(){ try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && slot) getWake(); });
+
+function join(p){
+  code = $('code').value.trim().toUpperCase();
+  if (code.length !== 4){ status('Nhập mã phòng 4 ký tự đang hiện trên TV.'); return; }
+  want = p; name = $('name').value.trim().slice(0, 14);
+  try { localStorage.setItem('bwName', name); } catch (e) {}
+  goFull(); connect();
+}
+function connect(){
+  if (typeof Peer === 'undefined'){ status('Không tải được thư viện kết nối. Kiểm tra Internet rồi tải lại trang.'); return; }
+  status('Đang kết nối tới TV...');
+  if (peer && !peer.destroyed && peer.open) return dial();
+  if (peer) try { peer.destroy(); } catch (e) {}
+  peer = new Peer();
+  peer.on('open', dial);
+  peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+  peer.on('error', e => {
+    if (e.type === 'peer-unavailable') status('Không tìm thấy phòng ' + code + '. Xem lại mã trên TV.');
+    else status('Lỗi kết nối (' + e.type + '). Thử lại nhé.');
+  });
+}
+function dial(){
+  if (conn) try { conn.close(); } catch (e) {}
+  conn = peer.connect('bowling2p-' + code, {serialization: 'json'});
+  const c = conn;
+  const t = setTimeout(() => { if (!c.open && conn === c) status('Không kết nối được tới TV. Kiểm tra mã phòng và cả hai cùng có Internet.'); }, 9000);
+  c.on('open', () => { clearTimeout(t); c.send({type: 'hello', p: want, n: name}); });
+  c.on('data', onMsg);
+  c.on('close', () => { if (conn === c){ conn = null; showPick('Mất kết nối với TV. Chọn lại để vào chơi.'); } });
+}
+function showPick(msg){ slot = 0; $('pad').hidden = true; $('pick').hidden = false; status(msg || ''); try { document.exitFullscreen(); } catch (e) {} }
+function showPad(){
+  $('pick').hidden = true; $('pad').hidden = false;
+  $('me').style.background = COLS[slot];
+  $('meName').textContent = (name || 'Người chơi') + ' · ' + (slot === 1 ? 'ĐỎ' : 'XANH');
+  setMsg('Bấm ▶ Chơi để bắt đầu', '#fff');
+  resize();
+}
+function setMsg(t, color){ $('msg').textContent = t; $('msg').style.color = color || '#fff'; }
+function onMsg(m){
+  if (!m || typeof m !== 'object') return;
+  if (m.type === 'welcome'){ slot = m.p === 2 ? 2 : 1; showPad(); }
+  else if (m.type === 'full') showPick('Phòng đã đủ 2 người chơi.');
+  else if (m.type === 'turn'){
+    mine = !!m.mine; sent = false; path = [];
+    if (Array.isArray(m.standing)) standing = m.standing.map(Boolean);
+    if (mine){ setMsg('Đến lượt bạn! Vẽ đường bóng ↑ (lượt ' + m.frame + ', bóng ' + m.ball + ')', '#ffd600'); try { navigator.vibrate([60, 60, 60]); } catch (e) {} }
+    else setMsg('Chờ lượt của ' + String(m.who || '') + '...', '#b9a8dc');
+    draw();
+  }
+  else if (m.type === 'cheer'){ setMsg(String(m.text || ''), '#ffd600'); try { navigator.vibrate([100, 50, 100, 50, 200]); } catch (e) {} }
+  else if (m.type === 'msg') setMsg(String(m.text || ''), '#fff');
+  else if (m.type === 'over'){ mine = false; setMsg(String(m.text || '') + ' · Bấm ▶ Chơi để chơi lại', '#ffd600'); draw(); }
+}
+$('change').onclick = () => { if (conn) try { conn.close(); } catch (e) {} conn = null; showPick(''); };
+$('play').onclick = () => { if (conn && conn.open) conn.send({type: 'btn'}); };
+
+// ---------------- Vẽ làn và đường bóng ----------------
+const cv = $('lane'), ctx = cv.getContext('2d');
+let L = {};
+function resize(){
+  const r = cv.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1);
+  cv.width = r.width * d; cv.height = r.height * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  const w = r.width, h = r.height;
+  const lw = Math.min(w * .56, h * .36), gw = lw * .2;
+  const sp = lw * .2865, pr = Math.max(5, lw * .055);
+  L = {w, h, lw, gw, cx: w / 2, bottom: h - 26, head: Math.max(h * .2, sp * 2.4 + pr + 18)};
+  draw();
+}
+addEventListener('resize', resize);
+function toNorm(px, py){ return [(px - L.cx) / (L.lw / 2), (L.bottom - py) / (L.bottom - L.head)]; }
+function toPx(nx, ny){ return [L.cx + nx * L.lw / 2, L.bottom - ny * (L.bottom - L.head)]; }
+function draw(){
+  if (!L.w) return;
+  const {w, h, lw, gw, cx, bottom, head} = L;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#2a1a12'; ctx.fillRect(cx - lw / 2 - gw - 10, 0, lw + gw * 2 + 20, h);
+  ctx.fillStyle = '#23252c'; ctx.fillRect(cx - lw / 2 - gw, 0, gw, h); ctx.fillRect(cx + lw / 2, 0, gw, h);
+  const g = ctx.createLinearGradient(cx - lw / 2, 0, cx + lw / 2, 0);
+  g.addColorStop(0, '#c98f4c'); g.addColorStop(.5, '#e9bd7c'); g.addColorStop(1, '#c98f4c');
+  ctx.fillStyle = g; ctx.fillRect(cx - lw / 2, 0, lw, h);
+  ctx.strokeStyle = 'rgba(110,60,20,.18)'; ctx.lineWidth = 1;
+  for (let k = 1; k < 13; k++){ const x = cx - lw / 2 + k * lw / 13; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+  ctx.fillStyle = '#b71c1c'; ctx.fillRect(cx - lw / 2, bottom, lw, 3);
+  ctx.fillStyle = '#6d3a12';
+  for (let k = -3; k <= 3; k++){
+    const x = cx + k * lw * .127, y = bottom - (bottom - head) * (.25 + Math.abs(k) * .016);
+    ctx.beginPath(); ctx.moveTo(x, y - 14); ctx.lineTo(x - 5, y); ctx.lineTo(x + 5, y); ctx.fill();
+  }
+  const sp = lw * .2865, pr = Math.max(5, lw * .055);
+  for (let k = 0; k < 4; k++) for (let j = 0; j <= k; j++){
+    const n = k * (k + 1) / 2 + j, x = cx + (j - k / 2) * sp, y = head - k * sp * .8;
+    ctx.fillStyle = standing[n] ? '#fff' : 'rgba(255,255,255,.12)';
+    ctx.beginPath(); ctx.arc(x, y, pr, 0, 7); ctx.fill();
+    if (standing[n]){ ctx.strokeStyle = '#d32f2f'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, pr * .55, 0, 7); ctx.stroke(); }
+  }
+  if (mine && !path.length){
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = '800 18px system-ui,sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Vẽ từ đây lên ↑', cx, bottom - 40);
+    ctx.beginPath(); ctx.arc(cx, bottom - 12, 12, 0, 7); ctx.fillStyle = COLS[slot] || '#fff'; ctx.fill();
+  }
+  if (path.length){
+    ctx.strokeStyle = COLS[slot] || '#fff'; ctx.lineWidth = 8; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); path.forEach((q, k) => { const [x, y] = toPx(q[0], q[1]); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+    const [bx, by] = toPx(path[0][0], path[0][1]);
+    ctx.fillStyle = COLS[slot] || '#fff'; ctx.beginPath(); ctx.arc(bx, by, 12, 0, 7); ctx.fill();
+  }
+  if (!mine){ ctx.fillStyle = 'rgba(20,11,36,.35)'; ctx.fillRect(0, 0, w, h); }
+}
+function pos(e){ const r = cv.getBoundingClientRect(); return toNorm(e.clientX - r.left, e.clientY - r.top); }
+cv.addEventListener('pointerdown', e => {
+  if (!mine || sent) return;
+  e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+  drawing = true; t0 = performance.now(); path = [pos(e)]; draw();
+});
+cv.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  const q = pos(e), last = path[path.length - 1];
+  if (Math.hypot(q[0] - last[0], (q[1] - last[1]) * 4) > .02) path.push(q);
+  draw();
+});
+function finish(){
+  if (!drawing) return; drawing = false;
+  const ys = path.map(q => q[1]), span = Math.max(...ys) - Math.min(...ys);
+  if (path.length < 3 || span < .15){ path = []; setMsg('Vẽ dài hơn một chút, từ dưới lên trên nhé!', '#ffd600'); draw(); return; }
+  const dur = Math.max(.15, (performance.now() - t0) / 1000);
+  const v = Math.max(4, Math.min(9, 3.5 + span / dur * 3));
+  let pts = path;
+  if (pts.length > 80){ const step = pts.length / 80; pts = Array.from({length: 80}, (_, k) => pts[Math.floor(k * step)]).concat([path[path.length - 1]]); }
+  pts = pts.map(q => [Math.round(q[0] * 1000) / 1000, Math.round(q[1] * 1000) / 1000]);
+  if (conn && conn.open){ conn.send({type: 'throw', pts, v: Math.round(v * 100) / 100}); sent = true; mine = false; setMsg('Bóng đang lăn... 🎳', '#fff'); draw(); }
+}
+cv.addEventListener('pointerup', finish);
+cv.addEventListener('pointercancel', finish);
+}
+</script>
+</body>
+</html>

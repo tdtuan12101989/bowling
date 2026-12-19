@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bowling - TV</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<style>
+html,body{margin:0;height:100%;background:#120c1e;overflow:hidden;font-family:system-ui,"Segoe UI",Roboto,sans-serif;color:#fff}
+canvas{display:block;width:100vw;height:100vh}
+#ov{position:fixed;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:rgba(14,8,30,.84);padding:2vh}
+#ov.hide{display:none}
+h1{font-size:7vh;margin:0 0 1vh}
+.sub{font-size:3.2vh;opacity:.9;margin:0 0 1vh}
+.slots{display:flex;gap:4vw;margin:3vh 0 2vh}
+.slot{width:30vw;padding:2.4vh 2vh;border-radius:2.4vh;border:.6vh dashed rgba(255,255,255,.35);font-size:3.4vh;line-height:1.3}
+.slot b{display:block;font-size:4.6vh}
+.slot.on.p1{background:#e53935;border:.6vh solid #ffcdd2}
+.slot.on.p2{background:#1e88e5;border:.6vh solid #bbdefb}
+.hint{font-size:3vh;opacity:.9;margin:.6vh 0}
+.snd{font-size:3.2vh;background:#ffd600;color:#111;font-weight:800;padding:.8vh 2.4vh;border-radius:1.2vh;margin:.6vh 0}
+.res{font-size:5vh;margin:1vh 0}
+.room{display:flex;gap:3vw;align-items:center;justify-content:center;margin-top:1vh}
+.code{font-size:12vh;font-weight:900;letter-spacing:.12em;line-height:1;background:#ffd600;color:#111;padding:1vh 3vh;border-radius:2vh}
+.qr{background:#fff;padding:1vh 1vh 0;border-radius:1.5vh;line-height:0;border:1vh solid}
+.qr svg{width:24vh;height:24vh}
+.q1{border-color:#e53935}.q2{border-color:#1e88e5}
+.ql{line-height:1.2;font-size:3.2vh;font-weight:800;padding:.8vh 0;color:#fff;margin:0 -1vh;border-radius:0 0 .6vh .6vh}
+.q1 .ql{background:#e53935}.q2 .ql{background:#1e88e5}
+.qr.taken svg{opacity:.15}
+#big{position:fixed;left:0;right:0;top:52vh;text-align:center;font-size:13vh;font-weight:900;pointer-events:none;text-shadow:0 1vh 4vh rgba(0,0,0,.7);transition:opacity .3s}
+</style>
+</head>
+<body>
+<script>
+// Kiểm tra trình duyệt (viết kiểu cũ để chạy được cả trên trình duyệt đời cũ)
+var __ok = false;
+function __showErr(msg){
+  if (__ok) return;
+  var d = document.getElementById('diag');
+  if (!d){ d = document.createElement('div'); d.id = 'diag'; document.body.appendChild(d); }
+  d.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#10182b;color:#fff;font:24px sans-serif;padding:40px;z-index:99;text-align:center';
+  var m = navigator.userAgent.match(/Chrome\/(\d+)/);
+  d.innerHTML = '<h1 style="font-size:44px">Trình duyệt này không chạy được game</h1>' +
+    '<p>Trình duyệt trên TV đã cũ' + (m ? ' (Chrome ' + m[1] + ')' : '') + '. Hãy mở trang này bằng laptop rồi chiếu lên TV.</p>' +
+    '<p style="opacity:.6;font-size:16px">Lỗi: ' + String(msg).replace(/</g, '&lt;') + '<br>' + navigator.userAgent.replace(/</g, '&lt;') + '</p>';
+}
+window.onerror = function(msg){ __showErr(msg); };
+setTimeout(function(){ if (!__ok) __showErr('Game không khởi động được'); }, 5000);
+</script>
+<canvas id="c"></canvas>
+<div id="big"></div>
+<div id="ov"></div>
+<script>
+{
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const ov = document.getElementById('ov'), big = document.getElementById('big');
+let W = 1280, H = 720;
+
+// ---------------- Kích thước làn (mét) ----------------
+const NF = 5;                       // số frame mỗi ván
+const LANE = 0.532, GUT = 0.235, WALL = 0.86, HEAD = 18.29, DECK = 19.25, PIT = 19.5;
+const BALL_R = 0.108, PIN_R = 0.06, PIN_RL = 0.13, PIN_H = 0.38, BALL_M = 7, PIN_M = 1.6;
+const COL = {1: {main: '#e53935', dark: '#7a1010', name: 'Đỏ', ui: '#e53935'}, 2: {main: '#1e88e5', dark: '#0a3070', name: 'Xanh', ui: '#1e88e5'}};
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+function rr(c, x, y, w, h, r){ r = Math.max(0, Math.min(r, w / 2, h / 2)); c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+function mk(w, h, draw){ const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); return c; }
+
+// ---------------- Hình ki (vẽ sẵn) ----------------
+const PIN_IMG = mk(80, 254, c => {
+  const sh = [[0, 40], [10, 30], [28, 28], [48, 36], [62, 42], [80, 40], [100, 30], [118, 22], [140, 20], [175, 26], [210, 34], [240, 38], [254, 30]];
+  c.beginPath(); c.moveTo(40, 0);
+  for (const [y, hw] of sh) c.lineTo(40 + hw * .98, y);
+  for (let k = sh.length - 1; k >= 0; k--) c.lineTo(40 - sh[k][1] * .98, sh[k][0]);
+  c.closePath();
+  const g = c.createLinearGradient(0, 0, 80, 0); g.addColorStop(0, '#c9ccd3'); g.addColorStop(.35, '#ffffff'); g.addColorStop(.7, '#eef0f4'); g.addColorStop(1, '#a9aeb8');
+  c.fillStyle = g; c.fill();
+  c.save(); c.clip();
+  c.fillStyle = '#d32f2f'; c.fillRect(0, 98, 80, 9); c.fillRect(0, 114, 80, 9);
+  c.fillStyle = 'rgba(255,255,255,.7)'; c.fillRect(22, 10, 6, 220);
+  c.restore();
+});
+
+// ---------------- Người chơi & ki ----------------
+const PL = {1: {i: 1, name: 'Đỏ', on: false, frames: [], last: 0}, 2: {i: 2, name: 'Xanh', on: false, frames: [], last: 0}};
+let pins = [], ball = null, state = 'lobby', cur = 1, frame = 0, ballNo = 0, tState = 0, before = 10, botT = 0, simT = 0;
+let camZ = -2.2, camX = 0;
+
+function rackPins(){
+  pins = [];
+  for (let k = 0; k < 4; k++) for (let j = 0; j <= k; j++){
+    const x = (j - k / 2) * .3048, z = HEAD + k * .264;
+    pins.push({n: pins.length, x, z, x0: x, z0: z, vx: 0, vz: 0, fallen: false, pit: false, ang: 0, ft: 0});
+  }
+}
+const standing = () => pins.filter(p => !p.fallen && !p.pit).length;
+function clearFallen(){
+  pins = pins.filter(p => !p.fallen && !p.pit);
+  for (const p of pins){ p.vx = p.vz = 0; p.x0 = p.x; p.z0 = p.z; }
+}
+function fall(p){
+  if (p.fallen) return;
+  p.fallen = true; p.ft = 0;
+  p.ang = (p.vx || p.vz) ? Math.atan2(p.vz, p.vx) : Math.random() * 6.28;
+}
+
+// ---------------- Ném bóng ----------------
+function startThrow(p, pts, v){
+  const path = [];
+  let maxZ = -1;
+  for (const q of pts){
+    if (!Array.isArray(q) || q.length < 2) continue;
+    const x = clamp(Number(q[0]) || 0, -1.7, 1.7) * LANE, z = clamp(Number(q[1]) || 0, 0, 1.2) * HEAD;
+    if (z <= maxZ + .05) continue;
+    maxZ = z; path.push({x, z});
+  }
+  if (!path.length) path.push({x: 0, z: 0});
+  path[0] = {x: path[0].x, z: 0};
+  if (path.length < 2) path.push({x: path[0].x, z: HEAD});
+  const a = path[path.length - 2], b = path[path.length - 1], dl = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  path.push({x: b.x + (b.x - a.x) / dl * 40, z: b.z + (b.z - a.z) / dl * 40});
+  const len = [0];
+  for (let k = 1; k < path.length; k++) len.push(len[k - 1] + Math.hypot(path[k].x - path[k - 1].x, path[k].z - path[k - 1].z));
+  ball = {p, path, len, s: 0, x: path[0].x, z: 0, vx: 0, vz: 0, speed: clamp(Number(v) || 6, 3.5, 9), phase: 'path', roll: 0};
+  before = standing(); simT = 0; state = 'roll';
+  sfx('throw');
+}
+function pathAt(s){
+  const L = ball.len, P = ball.path;
+  let k = 1; while (k < L.length - 1 && L[k] < s) k++;
+  const t = clamp((s - L[k - 1]) / ((L[k] - L[k - 1]) || 1), 0, 1);
+  return {x: lerp(P[k - 1].x, P[k].x, t), z: lerp(P[k - 1].z, P[k].z, t)};
+}
+function collide(a, ra, ma, b, rb, mb, e){
+  const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz), md = ra + rb;
+  if (d >= md || d === 0) return 0;
+  const nx = dx / d, nz = dz / d, pen = md - d, im = 1 / ma + 1 / mb;
+  a.x -= nx * pen / ma / im; a.z -= nz * pen / ma / im; b.x += nx * pen / mb / im; b.z += nz * pen / mb / im;
+  const vn = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
+  if (vn >= 0) return 0;
+  const j = -(1 + e) * vn / im;
+  a.vx -= j * nx / ma; a.vz -= j * nz / ma; b.vx += j * nx / mb; b.vz += j * nz / mb;
+  return j;
+}
+let clackT = 0;
+function simStep(dt){
+  const b = ball;
+  if (b){
+    if (b.phase === 'path'){
+      b.s += b.speed * dt;
+      const q = pathAt(b.s);
+      b.vx = (q.x - b.x) / dt; b.vz = (q.z - b.z) / dt; b.x = q.x; b.z = q.z;
+      if (Math.abs(b.x) > LANE + BALL_R * .2){ b.phase = 'gutter'; b.gut = true; b.x = Math.sign(b.x) * (LANE + GUT / 2); b.vx = 0; b.vz = b.speed * .9; sfx('gutter'); }
+      else if (b.z >= HEAD - .8){ b.phase = 'free'; const m = Math.hypot(b.vx, b.vz) || 1; b.vx = b.vx / m * b.speed; b.vz = b.vz / m * b.speed; }
+    } else if (b.phase === 'gutter' || b.phase === 'free'){
+      b.x += b.vx * dt; b.z += b.vz * dt;
+      if (b.phase === 'free' && Math.abs(b.x) > LANE + BALL_R && b.z < DECK){ b.phase = 'gutter'; b.gut = true; b.vx = 0; b.x = Math.sign(b.x) * (LANE + GUT / 2); }
+      if (Math.abs(b.x) > WALL - BALL_R){ b.x = Math.sign(b.x) * (WALL - BALL_R); b.vx *= -.4; }
+    }
+    if (b.phase !== 'pit') b.roll += Math.hypot(b.vx, b.vz) * dt / BALL_R;
+    if (b.z > PIT + .25) b.phase = 'pit';
+  }
+  for (const p of pins){
+    if (p.pit) continue;
+    p.x += p.vx * dt; p.z += p.vz * dt;
+    const f = Math.exp(-(p.fallen ? 2.4 : 8) * dt); p.vx *= f; p.vz *= f;
+    if (Math.abs(p.x) > WALL){ p.x = Math.sign(p.x) * WALL; p.vx *= -.5; }
+    if (p.z > PIT){ p.pit = true; fall(p); }
+    if (p.z < HEAD - 1.2){ p.z = HEAD - 1.2; p.vz = Math.abs(p.vz) * .3; }
+    if (!p.fallen && Math.hypot(p.x - p.x0, p.z - p.z0) > .06) fall(p);
+    if (p.fallen && p.ft < 1) p.ft = Math.min(1, p.ft + dt * 4);
+  }
+  clackT -= dt;
+  if (b && b.phase === 'free'){
+    for (const p of pins){
+      if (p.pit) continue;
+      const j = collide(b, BALL_R, BALL_M, p, p.fallen ? PIN_RL : PIN_R, PIN_M, .55);
+      if (j > .3){ p.vx += (Math.random() - .5) * 1.2; fall(p); if (clackT <= 0){ sfx('clack', j); clackT = .03; } }
+    }
+  }
+  for (let i = 0; i < pins.length; i++){
+    const a = pins[i]; if (a.pit) continue;
+    for (let k = i + 1; k < pins.length; k++){
+      const c = pins[k]; if (c.pit) continue;
+      if (!a.fallen && !c.fallen && !a.vx && !a.vz && !c.vx && !c.vz) continue;
+      const j = collide(a, a.fallen ? PIN_RL : PIN_R, PIN_M, c, c.fallen ? PIN_RL : PIN_R, PIN_M, .5);
+      if (j > .12){ fall(a); fall(c); if (clackT <= 0){ sfx('clack', j); clackT = .03; } }
+    }
+  }
+}
+function simDone(){
+  if (!ball) return true;
+  const still = pins.every(p => p.pit || Math.hypot(p.vx, p.vz) < .04);
+  return (ball.phase === 'pit' && still) || simT > 12;
+}
+
+// ---------------- Tính điểm ----------------
+function frameDone(a, last){
+  if (!a) return false;
+  if (!last) return a[0] === 10 || a.length >= 2;
+  return a.length >= 3 || (a.length === 2 && a[0] + a[1] < 10);
+}
+function score(fr){
+  const rolls = [].concat(...fr.map(a => a || []));
+  const out = []; let i = 0, tot = 0, blocked = false;
+  for (let f = 0; f < NF; f++){
+    const a = fr[f];
+    if (!a || !a.length){ out.push(null); blocked = true; continue; }
+    let val = null;
+    if (f < NF - 1){
+      if (a[0] === 10){ if (rolls[i + 2] !== undefined) val = 10 + rolls[i + 1] + rolls[i + 2]; i += 1; }
+      else if (a.length < 2){ i += a.length; }
+      else if (a[0] + a[1] === 10){ if (rolls[i + 2] !== undefined) val = 10 + rolls[i + 2]; i += 2; }
+      else { val = a[0] + a[1]; i += 2; }
+    } else if (frameDone(a, true)) val = a.reduce((s, v) => s + v, 0);
+    if (val === null) blocked = true;
+    if (!blocked){ tot += val; out.push(tot); } else out.push(null);
+  }
+  return {cells: out, total: tot};
+}
+function marks(a, last){
+  const m = v => v === 0 ? '-' : String(v);
+  if (!a) return last ? ['', '', ''] : ['', ''];
+  if (!last){
+    if (a[0] === 10) return ['', 'X'];
+    return [a.length > 0 ? m(a[0]) : '', a.length > 1 ? (a[0] + a[1] === 10 ? '/' : m(a[1])) : ''];
+  }
+  const out = []; let up = 10;
+  for (let k = 0; k < 3; k++){
+    const v = a[k];
+    if (v === undefined){ out.push(''); continue; }
+    if (up === 10 && v === 10){ out.push('X'); up = 10; }
+    else if (v === up){ out.push('/'); up = 10; }
+    else { out.push(m(v)); up -= v; if (k === 1 && up > 0) up = 10; }
+  }
+  return out;
+}
+
+// ---------------- Lượt chơi ----------------
+let bigT = 0;
+function showBig(text, color, sec){ big.textContent = text; big.style.color = color || '#fff'; big.style.opacity = 1; bigT = sec || 1.6; }
+const colorLabel = i => 'người chơi màu ' + (i === 1 ? 'đỏ' : 'xanh');
+
+function startGame(){
+  for (const i of [1, 2]) PL[i].frames = [];
+  cur = 1; frame = 0; ballNo = 0; rackPins(); ball = null;
+  ov.classList.add('hide'); music(true);
+  newTurn();
+}
+function newTurn(){
+  state = 'aim'; ball = null;
+  const name = PL[cur].name;
+  showBig((ballNo ? 'Bóng ' + (ballNo + 1) + ' · ' : '') + 'Lượt ' + name, COL[cur].main, 1.6);
+  sfx('turn');
+  for (const i of [1, 2]) toPhone(i, {type: 'turn', mine: i === cur, frame: frame + 1, ball: ballNo + 1, who: name, standing: standingMap()});
+  botT = 2;
+}
+function standingMap(){
+  const m = new Array(10).fill(false);
+  for (const p of pins) if (!p.fallen && !p.pit) m[p.n] = true;
+  return m;
+}
+function afterRoll(){
+  const knocked = before - standing(), fr = PL[cur].frames;
+  (fr[frame] = fr[frame] || []).push(knocked);
+  const left = standing(), a = fr[frame], last = frame === NF - 1;
+  if (before === 10 && knocked === 10){ showBig('STRIKE! 🎳', '#ffd600', 2.4); sfx('strike'); speak('Strike! Tuyệt vời!'); toPhone(cur, {type: 'cheer', text: 'STRIKE! 🎉'}); }
+  else if (left === 0){ showBig('SPARE! ✨', '#80deea', 2.2); sfx('spare'); speak('Spare! Giỏi quá!'); toPhone(cur, {type: 'cheer', text: 'SPARE! ✨'}); }
+  else if (knocked === 0){ showBig(ball && ball.gut ? 'Bóng xuống rãnh!' : 'Trượt rồi!', '#fff', 1.8); toPhone(cur, {type: 'msg', text: 'Trượt rồi, thử lại nhé!'}); }
+  else { showBig('Đổ ' + knocked + ' ki!', '#fff', 1.8); toPhone(cur, {type: 'msg', text: 'Đổ ' + knocked + ' ki!'}); }
+  state = 'settle'; tState = 2.4;
+  if (!frameDone(a, last)){
+    ballNo++;
+    nextAction = () => { if (standing() === 0) rackPins(); else clearFallen(); newTurn(); };
+  } else {
+    nextAction = () => {
+      ballNo = 0;
+      if (cur === 1) cur = 2; else { cur = 1; frame++; }
+      if (frame >= NF) return endGame();
+      rackPins(); newTurn();
+    };
+  }
+}
+let nextAction = null;
+function endGame(){
+  state = 'done'; ball = null;
+  const s1 = score(PL[1].frames).total, s2 = score(PL[2].frames).total;
+  const win = s1 === s2 ? 0 : s1 > s2 ? 1 : 2;
+  winner = win;
+  if (win){ speak('Chúc mừng ' + colorLabel(win) + ' chiến thắng với ' + (win === 1 ? s1 : s2) + ' điểm!'); sfx('win'); }
+  else { speak('Hòa rồi! Cả hai đều giỏi quá!'); sfx('win'); }
+  for (const i of [1, 2]) toPhone(i, {type: 'over', text: win === 0 ? 'Hòa! 🤝' : win === i ? 'Bạn thắng! 🏆' : 'Giỏi lắm! Chơi lại nhé!'});
+  setTimeout(renderOv, 2500);
+}
+let winner = 0;
+
+function botThrow(){
+  const x0 = (Math.random() - .5) * .9, tx = .2 + (Math.random() - .5) * .8;
+  const pts = []; for (let k = 0; k <= 10; k++){ const t = k / 10; pts.push([lerp(x0, tx, t) + Math.sin(t * 3) * .08, t]); }
+  startThrow(cur, pts, 5.5 + Math.random() * 2.5);
+}
+
+function tick(dt, now){
+  if (bigT > 0){ bigT -= dt; if (bigT <= 0) big.style.opacity = 0; }
+  if (state === 'aim' && !PL[cur].on){ botT -= dt; if (botT <= 0) botThrow(); }
+  if (state === 'roll'){
+    simT += dt;
+    const n = 6; for (let k = 0; k < n; k++) simStep(dt / n);
+    if (simDone()) afterRoll();
+  } else if (state === 'settle'){
+    for (let k = 0; k < 4; k++) simStep(dt / 4);
+    tState -= dt; if (tState <= 0 && nextAction){ const f = nextAction; nextAction = null; f(); }
+  }
+  for (const i of [1, 2]){ const p = PL[i]; if (p.on && now - p.last > 6000 && !conns[i]) p.on = false; }
+  let tz = -2.2, tx = 0;
+  if (ball && (state === 'roll' || state === 'settle')){ tz = clamp(ball.z - 2.4, -2.2, 15.6); tx = clamp(ball.x * .35, -.25, .25); if (state === 'settle') tz = 15.6; }
+  camZ += (tz - camZ) * Math.min(1, dt * (tz < camZ ? 1.6 : 4)); camX += (tx - camX) * Math.min(1, dt * 2);
+  soundTick();
+}
+
+// ---------------- Vẽ ----------------
+let F = 800, HOR = 240;
+const CAM_Y = 1.35;
+function P3(x, y, z){
+  const dz = z - camZ; if (dz < .08) return null;
+  const s = F / dz; return {x: W / 2 + (x - camX) * s, y: HOR + (CAM_Y - y) * s, s};
+}
+function quad(x1, x2, z1, z2, fill, y = 0){
+  const a = P3(x1, y, z1), b = P3(x2, y, z1), c = P3(x2, y, z2), d = P3(x1, y, z2);
+  if (!a || !b || !c || !d) return;
+  ctx.fillStyle = fill; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.closePath(); ctx.fill();
+}
+function wallQuad(x, z1, z2, h, fill){
+  const a = P3(x, 0, z1), b = P3(x, 0, z2), c = P3(x, h, z2), d = P3(x, h, z1);
+  if (!a || !b || !c || !d) return;
+  ctx.fillStyle = fill; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.closePath(); ctx.fill();
+}
+function render(now){
+  F = H * 1.18; HOR = H * .33;
+  const zn = Math.max(-3.5, camZ + .15);
+  // trần và tường
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#0b0717'); g.addColorStop(.45, '#24123f'); g.addColorStop(1, '#120a22');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  for (let k = 0; k < 7; k++){ const y = H * (.04 + k * .045), a = .5 - k * .06; ctx.fillStyle = `rgba(${k % 2 ? '255,64,160' : '64,200,255'},${a})`; ctx.fillRect(0, y, W, 3); }
+  // các làn bên cạnh
+  for (const off of [-1.95, 1.95]){
+    quad(off - LANE, off + LANE, zn, HEAD + .6, '#6b4a2b');
+    quad(off - LANE - GUT, off - LANE, zn, DECK, '#1d1f26'); quad(off + LANE, off + LANE + GUT, zn, DECK, '#1d1f26');
+  }
+  quad(-1.1, -WALL, zn, PIT, '#3b2817'); quad(WALL, 1.1, zn, PIT, '#3b2817');
+  quad(-WALL, WALL, DECK, PIT + .4, '#050308');
+  // làn chính
+  const n1 = P3(0, 0, Math.max(zn, -3.5)), f1 = P3(0, 0, HEAD);
+  const lg = ctx.createLinearGradient(0, n1 ? n1.y : H, 0, f1 ? f1.y : HOR);
+  lg.addColorStop(0, '#e2b06a'); lg.addColorStop(.6, '#cf9a55'); lg.addColorStop(1, '#b98445');
+  quad(-LANE, LANE, Math.max(zn, -3.5), 0, '#ecc690');
+  quad(-LANE, LANE, Math.max(zn, 0), HEAD - .35, lg);
+  quad(-LANE, LANE, HEAD - .35, DECK, '#e8c48c');
+  ctx.strokeStyle = 'rgba(110,60,20,.22)'; ctx.lineWidth = 1;
+  for (let k = 1; k < 13; k++){
+    const x = -LANE + k * 2 * LANE / 13, a = P3(x, 0, Math.max(zn, 0)), b = P3(x, 0, DECK);
+    if (a && b){ ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+  }
+  const sh = ctx.createLinearGradient(W * .3, 0, W * .7, 0); sh.addColorStop(0, 'rgba(255,255,255,0)'); sh.addColorStop(.5, 'rgba(255,255,255,.16)'); sh.addColorStop(1, 'rgba(255,255,255,0)');
+  quad(-LANE * .5, LANE * .5, Math.max(zn, 0), HEAD - .4, sh);
+  quad(-LANE, LANE, 0, .03, '#b71c1c');
+  for (let k = -3; k <= 3; k++){
+    const x = k * .135, z = 4.57 + Math.abs(k) * .3;
+    const a = P3(x, 0, z + .35), b = P3(x - .03, 0, z), c = P3(x + .03, 0, z);
+    if (a && b && c){ ctx.fillStyle = '#6d3a12'; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.fill(); }
+    const d = P3(k * .135, 0, 2.13); if (d){ ctx.fillStyle = '#6d3a12'; ctx.beginPath(); ctx.ellipse(d.x, d.y, Math.max(1, .015 * d.s), Math.max(1, .006 * d.s), 0, 0, 7); ctx.fill(); }
+  }
+  for (const sgn of [-1, 1]){
+    quad(sgn * LANE, sgn * (LANE + GUT), zn, PIT, '#2a2d35');
+    quad(sgn * (LANE + GUT * .3), sgn * (LANE + GUT * .7), zn, PIT, '#1b1d23');
+    wallQuad(sgn * WALL, HEAD - 1.2, PIT, .75, sgn < 0 ? '#2c1d10' : '#3a2616');
+  }
+  // đường bóng đã vẽ
+  if (ball && ball.path){
+    ctx.fillStyle = COL[ball.p].main;
+    for (let s = 0; s < ball.len[ball.len.length - 2]; s += .35){
+      if (s < ball.s) continue;
+      const q = pathAt(s); if (q.z > HEAD - .3) break;
+      const p = P3(q.x, 0, q.z); if (!p) continue;
+      ctx.globalAlpha = .55; ctx.beginPath(); ctx.ellipse(p.x, p.y, Math.max(1.5, .025 * p.s), Math.max(1, .01 * p.s), 0, 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  // khung che phía sau ki
+  const m1 = P3(-1.2, 1.55, PIT + .45), m2 = P3(1.2, .52, PIT + .45);
+  if (m1 && m2){
+    const mg = ctx.createLinearGradient(0, m1.y, 0, m2.y); mg.addColorStop(0, '#3b1d72'); mg.addColorStop(1, '#14082c');
+    ctx.fillStyle = mg; ctx.fillRect(m1.x, m1.y, m2.x - m1.x, m2.y - m1.y);
+    ctx.fillStyle = '#ffd600'; ctx.font = `900 ${(m2.y - m1.y) * .42}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('★ BOWLING ★', (m1.x + m2.x) / 2, (m1.y + m2.y) / 2);
+    for (let k = 0; k < 14; k++){ ctx.fillStyle = ['#ff4081', '#40c4ff', '#ffd600', '#69f0ae'][(k + Math.floor(now / 300)) % 4]; ctx.beginPath(); ctx.arc(lerp(m1.x, m2.x, (k + .5) / 14), m2.y - 4, 3, 0, 7); ctx.fill(); }
+  }
+  // ki và bóng, xa vẽ trước
+  const objs = pins.filter(p => !p.pit).map(p => ({z: p.z, p}));
+  if (ball && ball.phase !== 'pit') objs.push({z: ball.z, b: ball});
+  objs.sort((a, b) => b.z - a.z);
+  for (const o of objs){ if (o.p) drawPin(o.p); else drawBall(o.b); }
+  hud();
+}
+function drawPin(p){
+  const base = P3(p.x, 0, p.z); if (!base) return;
+  const w = PIN_R * 2.15 * base.s, h = PIN_H * base.s;
+  ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(base.x, base.y, w * .6, w * .2, 0, 0, 7); ctx.fill();
+  let vx = 0, vy = -h;
+  if (p.fallen){
+    const tip = P3(p.x + Math.cos(p.ang) * PIN_H, .05, p.z + Math.sin(p.ang) * PIN_H);
+    if (tip){ const t = p.ft * p.ft; vx = lerp(0, tip.x - base.x, t); vy = lerp(-h, tip.y - base.y, t); }
+  }
+  const len = Math.max(2, Math.hypot(vx, vy));
+  ctx.save(); ctx.translate(base.x, base.y); ctx.rotate(Math.atan2(vx, -vy));
+  ctx.drawImage(PIN_IMG, -w / 2, -len, w, len);
+  ctx.restore();
+}
+function drawBall(b){
+  const y = b.phase === 'gutter' ? BALL_R * .6 : BALL_R;
+  const c = P3(b.x, y, b.z), base = P3(b.x, 0, b.z); if (!c || !base) return;
+  const r = BALL_R * c.s;
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(base.x, base.y, r * 1.05, r * .35, 0, 0, 7); ctx.fill();
+  const col = COL[b.p];
+  const g = ctx.createRadialGradient(c.x - r * .35, c.y - r * .4, r * .1, c.x, c.y, r);
+  g.addColorStop(0, '#ffffff'); g.addColorStop(.18, col.main); g.addColorStop(1, col.dark);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, 7); ctx.fill();
+  const a = b.roll % (Math.PI * 2), vis = Math.cos(a);
+  if (vis > 0){
+    ctx.fillStyle = 'rgba(10,10,20,.85)';
+    const cy = c.y - Math.sin(a) * r * .55;
+    for (const [dx, dy] of [[-.22, 0], [.22, 0], [0, .3]]){ ctx.beginPath(); ctx.ellipse(c.x + dx * r, cy + dy * r * vis, r * .1, r * .1 * vis, 0, 0, 7); ctx.fill(); }
+  }
+}
+function hud(){
+  const fs = H * .03, x0 = W * .04, w = W * .92, rowH = fs * 2.6, top = H * .02;
+  const nameW = w * .2, totW = w * .1, fw = (w - nameW - totW) / NF;
+  ctx.fillStyle = 'rgba(8,6,18,.85)'; rr(ctx, x0 - fs * .4, top - fs * .3, w + fs * .8, rowH * 2 + fs * .9, fs * .6); ctx.fill();
+  for (const i of [1, 2]){
+    const y = top + (i - 1) * (rowH + fs * .3), p = PL[i], sc = score(p.frames), active = state !== 'lobby' && state !== 'done' && cur === i;
+    ctx.fillStyle = active ? COL[i].ui : 'rgba(255,255,255,.08)'; rr(ctx, x0, y, nameW - fs * .4, rowH, fs * .4); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = `800 ${fs}px system-ui,sans-serif`;
+    ctx.fillText((active ? '▶ ' : '') + p.name + (p.on ? '' : ' (máy)'), x0 + fs * .5, y + rowH / 2, nameW - fs * 1.2);
+    for (let f = 0; f < NF; f++){
+      const fx = x0 + nameW + f * fw, last = f === NF - 1, mk2 = marks(p.frames[f], last);
+      const cur2 = active && f === frame;
+      ctx.fillStyle = cur2 ? 'rgba(255,214,0,.25)' : 'rgba(255,255,255,.07)'; ctx.fillRect(fx + 1, y, fw - 2, rowH);
+      const bw = fw * (last ? .3 : .36);
+      ctx.font = `800 ${fs * .8}px system-ui,sans-serif`; ctx.textAlign = 'center';
+      mk2.forEach((t, k) => {
+        const bx = fx + fw - bw * (mk2.length - k) - 2;
+        ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.strokeRect(bx, y + 2, bw, rowH * .45);
+        ctx.fillStyle = t === 'X' ? '#ffd600' : t === '/' ? '#80deea' : '#fff'; ctx.fillText(t, bx + bw / 2, y + 2 + rowH * .23);
+      });
+      const v = sc.cells[f];
+      ctx.fillStyle = '#fff'; ctx.font = `900 ${fs}px system-ui,sans-serif`; ctx.textAlign = 'center';
+      if (v !== null) ctx.fillText(String(v), fx + fw / 2, y + rowH * .74);
+      ctx.fillStyle = 'rgba(255,255,255,.4)'; ctx.font = `${fs * .55}px system-ui,sans-serif`; ctx.textAlign = 'left';
+      ctx.fillText(String(f + 1), fx + 5, y + fs * .45);
+    }
+    ctx.fillStyle = COL[i].ui; ctx.fillRect(x0 + w - totW + 4, y, totW - 4, rowH);
+    ctx.fillStyle = '#fff'; ctx.font = `900 ${fs * 1.3}px system-ui,sans-serif`; ctx.textAlign = 'center';
+    ctx.fillText(String(sc.total), x0 + w - totW / 2 + 2, y + rowH / 2);
+  }
+  // sơ đồ ki còn đứng
+  const r = H * .016, bx = W - H * .14, by = H * .93;
+  ctx.fillStyle = 'rgba(8,6,18,.75)'; rr(ctx, bx - r * 6, by - r * 8.2, r * 12, r * 9.6, r); ctx.fill();
+  const sm = standingMap();
+  for (let k = 0; k < 4; k++) for (let j = 0; j <= k; j++){
+    const n = k * (k + 1) / 2 + j;
+    ctx.fillStyle = sm[n] ? '#fff' : 'rgba(255,255,255,.15)';
+    ctx.beginPath(); ctx.arc(bx + (j - k / 2) * r * 2.6, by - k * r * 2.2 - r * 1.2, r * .85, 0, 7); ctx.fill();
+  }
+  if (state === 'aim'){
+    const t = PL[cur].on ? 'Lượt ' + PL[cur].name + ': vẽ đường bóng trên điện thoại' : 'Máy đang ném cho ' + PL[cur].name + '...';
+    ctx.font = `800 ${fs * 1.1}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(t).width + fs * 2;
+    ctx.fillStyle = COL[cur].ui; rr(ctx, W / 2 - tw / 2, H * .88, tw, fs * 2, fs); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.fillText(t, W / 2, H * .88 + fs);
+  }
+}
+
+// ---------------- Âm thanh ----------------
+const SND = {ctx: null, on: false, tried: false, master: null, noise: null, mus: null, musOn: false, next: 0, step: 0, roll: null};
+function audioInit(){
+  SND.tried = true;
+  if (SND.ctx){ try { SND.ctx.resume(); } catch (e) {} return; }
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  try {
+    const c = SND.ctx = new AC();
+    SND.master = c.createGain(); SND.master.gain.value = .8; SND.master.connect(c.destination);
+    const nb = c.createBuffer(1, c.sampleRate, c.sampleRate), d = nb.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    SND.noise = nb;
+    const n = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    n.buffer = nb; n.loop = true; f.type = 'lowpass'; f.frequency.value = 180; g.gain.value = 0;
+    n.connect(f); f.connect(g); g.connect(SND.master); n.start();
+    SND.roll = {g, f};
+    SND.mus = c.createGain(); SND.mus.gain.value = .5; SND.mus.connect(SND.master);
+    SND.on = true; music(true);
+  } catch (e) { SND.on = false; }
+  if (state === 'lobby' || state === 'done') renderOv();
+}
+function env(node, t, a, peak, dur){ node.gain.setValueAtTime(.0001, t); node.gain.exponentialRampToValueAtTime(peak, t + a); node.gain.exponentialRampToValueAtTime(.0001, t + dur); }
+function tone(type, f1, f2, dur, vol, at){
+  const c = SND.ctx, t = c.currentTime + (at || 0), o = c.createOscillator(), g = c.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  env(g, t, .005, vol, dur); o.connect(g); g.connect(SND.master); o.start(t); o.stop(t + dur + .05);
+}
+function noise(dur, vol, ftype, freq, at){
+  const c = SND.ctx, t = c.currentTime + (at || 0), n = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+  n.buffer = SND.noise; f.type = ftype; f.frequency.value = freq; env(g, t, .003, vol, dur);
+  n.connect(f); f.connect(g); g.connect(SND.master); n.start(t, Math.random() * .5); n.stop(t + dur + .05);
+}
+function sfx(type, k){
+  if (!SND.on) return;
+  try {
+    if (type === 'clack'){ const v = clamp(k / 6, .08, .5); noise(.08, v, 'bandpass', 2400 + Math.random() * 1500); tone('triangle', 1400 + Math.random() * 600, 700, .07, v * .5); }
+    else if (type === 'throw'){ noise(.25, .3, 'lowpass', 300); tone('sine', 90, 50, .25, .4); }
+    else if (type === 'gutter'){ noise(.3, .35, 'lowpass', 220); tone('sine', 70, 40, .3, .4); }
+    else if (type === 'turn'){ tone('sine', 660, 0, .12, .2); tone('sine', 880, 0, .18, .2, .1); }
+    else if (type === 'strike'){ [523, 659, 784, 1047, 1319].forEach((f, i) => tone('square', f, 0, .18, .12, i * .1)); noise(.6, .2, 'highpass', 4000, .5); }
+    else if (type === 'spare'){ [659, 880, 1175].forEach((f, i) => tone('triangle', f, 0, .2, .2, i * .12)); }
+    else if (type === 'win'){ [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone('triangle', f, 0, i === 5 ? .7 : .16, .25, i * .15)); }
+  } catch (e) {}
+}
+function soundTick(){
+  if (!SND.on) return;
+  const t = SND.ctx.currentTime;
+  const rolling = ball && state === 'roll' && ball.phase !== 'pit';
+  const sp = rolling ? Math.hypot(ball.vx, ball.vz) : 0;
+  SND.roll.g.gain.setTargetAtTime(rolling ? clamp(sp / 9, .1, 1) * .55 : 0, t, .08);
+  SND.roll.f.frequency.setTargetAtTime(120 + sp * 25, t, .1);
+  musicTick();
+}
+const MEL = [
+  72, 0, 76, 79, 0, 76, 74, 0,   77, 0, 81, 0, 79, 77, 76, 0,
+  74, 0, 77, 81, 0, 79, 77, 0,   76, 0, 72, 0, 74, 0, 0, 0,
+  72, 0, 76, 79, 84, 0, 79, 76,  77, 0, 81, 84, 81, 0, 77, 0,
+  79, 0, 76, 72, 74, 0, 79, 0,   72, 0, 0, 0, 67, 0, 0, 0];
+const ROOT = [48, 53, 50, 43, 48, 53, 43, 48];
+const BASSP = [0, -1, 7, -1, 12, -1, 7, -1];
+function music(on){ SND.musOn = on; if (SND.on) SND.next = SND.ctx.currentTime + .1; }
+function musicTick(){
+  if (!SND.on || !SND.musOn) return;
+  const c = SND.ctx, step = 60 / 120 / 2;
+  SND.mus.gain.setTargetAtTime(state === 'roll' ? .25 : .6, c.currentTime, .3);
+  if (SND.next < c.currentTime) SND.next = c.currentTime + .05;
+  while (SND.next < c.currentTime + .25){
+    const i = SND.step % 64, bar = i >> 3, pos = i & 7, t = SND.next;
+    const osc = (f1, f2, d, type, vol) => { const o = c.createOscillator(), g = c.createGain(); o.type = type; o.frequency.setValueAtTime(f1, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d); env(g, t, .005, vol, d); o.connect(g); g.connect(SND.mus); o.start(t); o.stop(t + d + .05); };
+    const hit = (d, vol, type, freq) => { const n = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(); n.buffer = SND.noise; f.type = type; f.frequency.value = freq; env(g, t, .002, vol, d); n.connect(f); f.connect(g); g.connect(SND.mus); n.start(t, Math.random() * .5); n.stop(t + d + .05); };
+    const mf = m => 440 * Math.pow(2, (m - 69) / 12);
+    if (MEL[i]){ osc(mf(MEL[i]), 0, step * .9, 'triangle', .09); osc(mf(MEL[i]) * 2, 0, step * .5, 'sine', .025); }
+    if (BASSP[pos] >= 0) osc(mf(ROOT[bar] + BASSP[pos]), 0, step * .95, 'triangle', .14);
+    if (pos === 0 || pos === 4) osc(130, 45, .14, 'sine', .35);
+    if (pos === 2 || pos === 6) hit(.1, .12, 'highpass', 1600);
+    if (pos % 2) hit(.03, .04, 'highpass', 7000);
+    SND.next += step; SND.step++;
+  }
+}
+function speak(text){
+  try {
+    const ss = window.speechSynthesis; if (!ss) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'vi-VN'; u.rate = .95; u.pitch = 1.1;
+    const v = ss.getVoices().find(v => /^vi/i.test(v.lang)); if (v) u.voice = v;
+    ss.speak(u);
+  } catch (e) {}
+}
+if (window.speechSynthesis) try { speechSynthesis.getVoices(); } catch (e) {}
+for (const ev of ['click', 'touchstart']) addEventListener(ev, () => { if (!SND.on) audioInit(); }, {passive: true});
+
+// ---------------- Màn hình chờ / kết quả ----------------
+function renderOv(){
+  ov.textContent = '';
+  const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+  if (state === 'done'){
+    ov.append(el('h1', null, '🏆 Kết quả'));
+    const s = {1: score(PL[1].frames).total, 2: score(PL[2].frames).total};
+    const cg = el('div', 'snd', winner ? '🎉 Chúc mừng ' + colorLabel(winner) + ' chiến thắng!' : '🤝 Hòa rồi! Cả hai đều giỏi!'); cg.style.fontSize = '5vh'; ov.append(cg);
+    for (const i of (s[1] >= s[2] ? [1, 2] : [2, 1])) ov.append(el('div', 'res', (i === winner ? '🥇 ' : '🥈 ') + PL[i].name + ': ' + s[i] + ' điểm'));
+    ov.append(el('p', 'hint', 'Bấm "Chơi" trên điện thoại hoặc OK trên remote để chơi lại'));
+  } else {
+    ov.append(el('h1', null, '🎳 Bowling'));
+    const base = new URL('phone.html', location.href).href.split('#')[0] + '#' + code;
+    const room = el('div', 'room'), left = el('div');
+    left.append(el('p', 'sub', 'Mã phòng'));
+    left.append(el('div', 'code', netStatus ? '····' : code));
+    left.append(el('p', 'sub', netStatus || 'Quét mã QR của người chơi'));
+    room.append(left);
+    if (!netStatus && window.qrcode){
+      for (const i of [1, 2]){
+        const q = qrcode(0, 'M'); q.addData(base + '-' + i); q.make();
+        const box = el('div', 'qr q' + i + (PL[i].on ? ' taken' : ''));
+        box.innerHTML = q.createSvgTag({cellSize: 4, margin: 2});
+        box.append(el('div', 'ql', PL[i].on ? PL[i].name + ' ✓' : 'Người chơi ' + COL[i].name));
+        room.append(box);
+      }
+    }
+    ov.append(room);
+    const slots = el('div', 'slots');
+    for (const i of [1, 2]){
+      const s = el('div', 'slot p' + i + (PL[i].on ? ' on' : ''));
+      s.append(el('b', null, PL[i].on ? PL[i].name : 'Người chơi ' + COL[i].name));
+      s.append(document.createTextNode(PL[i].on ? 'Đã sẵn sàng ✓' : 'Chưa có ai (máy sẽ ném)'));
+      slots.append(s);
+    }
+    ov.append(slots);
+    if (!SND.on) ov.append(el('div', 'snd', '🔊 Bấm OK trên remote (hoặc chạm/click màn hình) để bật âm thanh'));
+    ov.append(el('p', 'hint', 'Đến lượt thì dùng ngón tay vẽ đường bóng trên điện thoại · ' + NF + ' lượt mỗi người · Bấm "Chơi" để bắt đầu'));
+  }
+  ov.classList.remove('hide');
+}
+
+// ---------------- Kết nối điện thoại ----------------
+const conns = {1: null, 2: null};
+let code = '', peer = null, netStatus = 'Đang tạo phòng...';
+function toPhone(p, msg){ const c = conns[p]; if (c && c.open) try { c.send(msg); } catch (e) {} }
+const ALPH = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function openRoom(keep){
+  if (!keep){ code = ''; for (let i = 0; i < 4; i++) code += ALPH[Math.floor(Math.random() * ALPH.length)]; }
+  if (peer) try { peer.destroy(); } catch (e) {}
+  if (typeof Peer === 'undefined'){ netStatus = 'Không tải được thư viện kết nối. Kiểm tra Internet rồi tải lại trang.'; if (state === 'lobby') renderOv(); return; }
+  netStatus = 'Đang tạo phòng...'; if (state === 'lobby') renderOv();
+  peer = new Peer('bowling2p-' + code);
+  peer.on('open', () => { netStatus = ''; if (state === 'lobby') renderOv(); });
+  peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+  peer.on('error', err => {
+    if (err.type === 'unavailable-id') return openRoom(false);
+    if (err.type === 'peer-unavailable') return;
+    netStatus = 'Mất kết nối Internet, đang thử lại...'; if (state === 'lobby') renderOv();
+    setTimeout(() => openRoom(true), 4000);
+  });
+  peer.on('connection', conn => {
+    conn.on('data', m => onData(conn, m));
+    conn.on('close', () => dropConn(conn));
+    conn.on('error', () => dropConn(conn));
+  });
+}
+function onData(conn, m){
+  if (!m || typeof m !== 'object') return;
+  if (m.type === 'hello'){
+    const want = m.p === 2 ? 2 : 1;
+    const s = !conns[want] ? want : !conns[3 - want] ? 3 - want : 0;
+    if (!s){ try { conn.send({type: 'full'}); } catch (e) {} setTimeout(() => conn.close(), 500); return; }
+    conn.slot = s; conns[s] = conn;
+    const p = PL[s]; p.on = true; p.last = performance.now();
+    p.name = (typeof m.n === 'string' && m.n.trim()) ? m.n.trim().slice(0, 14) : COL[s].name;
+    conn.send({type: 'welcome', p: s});
+    if (state === 'aim' || state === 'roll' || state === 'settle') conn.send({type: 'turn', mine: state === 'aim' && cur === s, frame: frame + 1, ball: ballNo + 1, who: PL[cur].name, standing: standingMap()});
+    if (state === 'lobby') renderOv();
+    return;
+  }
+  const s = conn.slot; if (!s || conns[s] !== conn) return;
+  PL[s].last = performance.now();
+  if (m.type === 'throw'){
+    if (state === 'aim' && cur === s && Array.isArray(m.pts) && m.pts.length <= 300) startThrow(s, m.pts, m.v);
+  } else if (m.type === 'btn'){ if (state === 'lobby' || state === 'done') startGame(); }
+  else if (m.type === 'ping'){ /* giữ kết nối */ }
+}
+function dropConn(conn){
+  const s = conn.slot;
+  if (s && conns[s] === conn){ conns[s] = null; PL[s].on = false; PL[s].name = COL[s].name; if (state === 'lobby') renderOv(); }
+}
+
+addEventListener('keydown', e => {
+  if (!SND.tried){ audioInit(); return; }
+  if (!SND.on) audioInit();
+  if ((['Enter', ' ', 'MediaPlayPause', 'Select'].includes(e.key) || e.keyCode === 13) && (state === 'lobby' || state === 'done')) startGame();
+});
+
+// ---------------- Khởi động ----------------
+function resize(){ H = 720; W = Math.round(H * Math.max(1.3, innerWidth / innerHeight)); cv.width = W; cv.height = H; }
+addEventListener('resize', resize); resize();
+rackPins(); openRoom(false); renderOv();
+let lastT = performance.now();
+function frameLoop(now){
+  const dt = Math.min(.05, (now - lastT) / 1000); lastT = now;
+  tick(dt, now); render(now);
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+if (location.hash === '#debug') window.__dbg = {startGame, PL, pins: () => pins, ball: () => ball, state: () => state, throwNow: (pts, v) => startThrow(cur, pts, v),
+  run(sec){ const t0 = performance.now(); for (let t = 0; t < sec; t += 1 / 60) tick(1 / 60, t0 + t * 1000); render(t0 + sec * 1000); }};
+__ok = true;
+}
+</script>
+</body>
+</html>
