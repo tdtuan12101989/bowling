@@ -60,6 +60,7 @@ let W = 1280, H = 720;
 
 // ---------------- Kích thước làn (mét) ----------------
 const NF = 5;                       // số frame mỗi ván
+const ZONE = 0.35;                  // chỉ được vẽ đoạn đầu làn (35%), phần sau bóng lăn theo quán tính
 const LANE = 0.532, GUT = 0.235, WALL = 0.86, HEAD = 18.29, DECK = 19.25, PIT = 19.5;
 const BALL_R = 0.108, PIN_R = 0.06, PIN_RL = 0.13, PIN_H = 0.38, BALL_M = 7, PIN_M = 1.6;
 const COL = {1: {main: '#e53935', dark: '#7a1010', name: 'Đỏ', ui: '#e53935'}, 2: {main: '#1e88e5', dark: '#0a3070', name: 'Xanh', ui: '#1e88e5'}};
@@ -113,15 +114,18 @@ function startThrow(p, pts, v){
   let maxZ = -1;
   for (const q of pts){
     if (!Array.isArray(q) || q.length < 2) continue;
-    const x = clamp(Number(q[0]) || 0, -1.7, 1.7) * LANE, z = clamp(Number(q[1]) || 0, 0, 1.2) * HEAD;
+    const x = clamp(Number(q[0]) || 0, -1.7, 1.7) * LANE, z = clamp(Number(q[1]) || 0, 0, ZONE) * HEAD;
     if (z <= maxZ + .05) continue;
     maxZ = z; path.push({x, z});
   }
   if (!path.length) path.push({x: 0, z: 0});
   path[0] = {x: path[0].x, z: 0};
-  if (path.length < 2) path.push({x: path[0].x, z: HEAD});
-  const a = path[path.length - 2], b = path[path.length - 1], dl = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-  path.push({x: b.x + (b.x - a.x) / dl * 40, z: b.z + (b.z - a.z) / dl * 40});
+  if (path.length < 2) path.push({x: path[0].x, z: ZONE * HEAD});
+  // Sau đoạn vẽ, bóng lăn thẳng theo quán tính: hướng lấy từ nửa cuối nét vẽ cho ổn định
+  const b = path[path.length - 1], a = path.find(q => q.z >= b.z * .5) || path[0];
+  let dx = b.x - a.x, dz = b.z - a.z; if (dz < .05){ dx = 0; dz = 1; }
+  const dl = Math.hypot(dx, dz);
+  path.push({x: b.x + dx / dl * 40, z: b.z + dz / dl * 40});
   const len = [0];
   for (let k = 1; k < path.length; k++) len.push(len[k - 1] + Math.hypot(path[k].x - path[k - 1].x, path[k].z - path[k - 1].z));
   ball = {p, path, len, s: 0, x: path[0].x, z: 0, vx: 0, vz: 0, speed: clamp(Number(v) || 6, 3.5, 9), phase: 'path', roll: 0};

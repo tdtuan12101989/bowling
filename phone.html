@@ -43,7 +43,7 @@ section{position:fixed;top:0;left:0;right:0;bottom:0;display:flex;flex-direction
   <button id="quick" class="car" hidden>VÀO CHƠI<small>Chạm để bắt đầu</small></button>
   <button id="other" class="linkbtn" hidden>Chọn người chơi khác / nhập mã khác</button>
   <p id="status" class="status"></p>
-  <p class="note">Đến lượt bạn, dùng ngón tay vẽ một đường từ dưới lên trên làn. Bóng sẽ lăn theo đúng đường bạn vẽ. Vẽ nhanh thì bóng lăn nhanh.</p>
+  <p class="note">Đến lượt bạn, dùng ngón tay vẽ một đoạn ngắn từ vạch ném lên tới vạch vàng. Sau đó bóng tự lăn thẳng theo hướng bạn vẽ. Vẽ nhanh thì bóng lăn nhanh.</p>
 </section>
 
 <section id="pad" hidden>
@@ -60,6 +60,7 @@ section{position:fixed;top:0;left:0;right:0;bottom:0;display:flex;flex-direction
 {
 const $ = id => document.getElementById(id);
 const COLS = {1: '#e53935', 2: '#1e88e5'};
+const ZONE = 0.35; // phải trùng với ZONE trên TV
 let slot = 0, want = 1, name = '', code = '', peer = null, conn = null, wake = null;
 let mine = false, standing = new Array(10).fill(true), path = [], drawing = false, t0 = 0, sent = false;
 try { $('name').value = localStorage.getItem('bwName') || ''; } catch (e) {}
@@ -182,6 +183,11 @@ function draw(){
     ctx.beginPath(); ctx.arc(x, y, pr, 0, 7); ctx.fill();
     if (standing[n]){ ctx.strokeStyle = '#d32f2f'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, pr * .55, 0, 7); ctx.stroke(); }
   }
+  // vùng được vẽ: đoạn đầu làn
+  const zy = toPx(0, ZONE)[1];
+  ctx.fillStyle = mine ? 'rgba(255,214,0,.18)' : 'rgba(255,255,255,.06)'; ctx.fillRect(cx - lw / 2 - gw, zy, lw + gw * 2, bottom + 26 - zy);
+  ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 3; ctx.setLineDash([10, 8]); ctx.beginPath(); ctx.moveTo(cx - lw / 2 - gw, zy); ctx.lineTo(cx + lw / 2 + gw, zy); ctx.stroke(); ctx.setLineDash([]);
+  if (mine){ ctx.fillStyle = '#ffd600'; ctx.font = '800 14px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.fillText('Chỉ vẽ tới vạch này · sau đó bóng tự lăn', cx, zy - 10); }
   if (mine && !path.length){
     ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = '800 18px system-ui,sans-serif'; ctx.textAlign = 'center';
     ctx.fillText('Vẽ từ đây lên ↑', cx, bottom - 40);
@@ -204,15 +210,16 @@ cv.addEventListener('pointerdown', e => {
 cv.addEventListener('pointermove', e => {
   if (!drawing) return;
   const q = pos(e), last = path[path.length - 1];
+  if (q[1] >= ZONE){ const t = (ZONE - last[1]) / ((q[1] - last[1]) || 1); path.push([last[0] + (q[0] - last[0]) * t, ZONE]); draw(); finish(); return; }
   if (Math.hypot(q[0] - last[0], (q[1] - last[1]) * 4) > .02) path.push(q);
   draw();
 });
 function finish(){
   if (!drawing) return; drawing = false;
   const ys = path.map(q => q[1]), span = Math.max(...ys) - Math.min(...ys);
-  if (path.length < 3 || span < .15){ path = []; setMsg('Vẽ dài hơn một chút, từ dưới lên trên nhé!', '#ffd600'); draw(); return; }
+  if (path.length < 3 || span < ZONE * .35){ path = []; setMsg('Vẽ dài hơn một chút, từ dưới lên tới vạch vàng nhé!', '#ffd600'); draw(); return; }
   const dur = Math.max(.15, (performance.now() - t0) / 1000);
-  const v = Math.max(4, Math.min(9, 3.5 + span / dur * 3));
+  const v = Math.max(4, Math.min(9, 3.5 + span / ZONE / dur * 2.2));
   let pts = path;
   if (pts.length > 80){ const step = pts.length / 80; pts = Array.from({length: 80}, (_, k) => pts[Math.floor(k * step)]).concat([path[path.length - 1]]); }
   pts = pts.map(q => [Math.round(q[0] * 1000) / 1000, Math.round(q[1] * 1000) / 1000]);

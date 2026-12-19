@@ -1,7 +1,7 @@
 # 🎳 Bowling 2 người
 
 TV (hoặc laptop chiếu lên TV) làm màn hình làn bowling, mỗi người dùng một điện thoại.
-Đến lượt, dùng ngón tay vẽ một đường trên làn: bóng lăn đúng theo đường đó, vẽ nhanh thì bóng lăn nhanh.
+Đến lượt, dùng ngón tay vẽ một đoạn ngắn ở đầu làn (tới vạch vàng): sau đó bóng tự lăn thẳng theo hướng vừa vẽ. Vẽ nhanh thì bóng lăn nhanh.
 
 - `tv.html`: màn hình chính, hiện mã phòng và 2 mã QR
 - `phone.html`: trang điện thoại để vẽ đường bóng
